@@ -151,6 +151,34 @@ local hbird_seg2_len = ProtoField.uint32("hbird_path.seg2_len", "Segment 2 Lengt
 local hbird_base_ts = ProtoField.absolute_time("hbird_path.base_ts", "Base Timestamp", base.UTC)
 local hbird_millis_ts = ProtoField.uint16("hbird_path.ms_ts", "Millis Timestamp", base.DEC)
 local hbird_counter = ProtoField.uint16("hbird_path.counter", "Counter", base.DEC)
+local hbird_hop_flags = ProtoField.uint8("hbird_path.hop.flags", "Flags", base.HEX)
+local hbird_hop_flag_flyover = ProtoField.uint8("hbird_path.hop.flag_flyover", "Flyover",
+        base.HEX, flagType, 0x80)
+local hbird_hop_flag_in_alert = ProtoField.uint8("hbird_path.hop.flag_in_alert",
+        "ConsIngress Router Alert", base.HEX, flagType, 0x2)
+local hbird_hop_flag_eg_alert = ProtoField.uint8("hbird_path.hop.flag_eg_alert",
+        "ConsEgress Router Alert", base.HEX, flagType, 0x1)
+local hbird_hop_exp = ProtoField.uint8("hbird_path.hop.expiry", "Expiry", base.DEC)
+local hbird_hop_exp_rel = ProtoField.relative_time("hbird_path.hop.expiry_rel",
+        "Expiry (Relative)", base.UTC)
+local hbird_hop_exp_abs = ProtoField.absolute_time("hbird_path.hop.expiry_abs",
+        "Expiry (Absolute)", base.UTC)
+local hbird_hop_cons_ingress = ProtoField.uint16("hbird_path.hop.cons_ingress",
+        "ConsIngress IFID", base.DEC)
+local hbird_hop_cons_egress = ProtoField.uint16("hbird_path.hop.cons_egress",
+        "ConsEgress IFID", base.DEC)
+local hbird_hop_mac = ProtoField.bytes("hbird_path.hop.mac", "HopField MAC")
+local hbird_flyover_agg_mac = ProtoField.bytes("hbird_path.flyover.agg_mac", "Aggregate MAC")
+local hbird_flyover_res_id = ProtoField.uint32("hbird_path.flyover.res_id", "ResID",
+        base.DEC, nil, 0xfffffc00)
+local hbird_flyover_bw_raw = ProtoField.uint32("hbird_path.flyover.bw_raw", "BW", base.DEC,
+        nil, 0x000003ff)
+local hbird_flyover_bw_decoded = ProtoField.uint32("hbird_path.flyover.bw_decoded",
+        "BW decoded", base.DEC)
+local hbird_flyover_res_start_offset = ProtoField.uint16("hbird_path.flyover.res_start_offset",
+        "ResStartOffset", base.DEC)
+local hbird_flyover_res_duration = ProtoField.uint16("hbird_path.flyover.res_duration",
+        "ResDuration", base.DEC)
 
 hbird_path.fields = {
     hbird_curr_inf,
@@ -162,6 +190,22 @@ hbird_path.fields = {
     hbird_base_ts,
     hbird_millis_ts,
     hbird_counter,
+    hbird_hop_flags,
+    hbird_hop_flag_flyover,
+    hbird_hop_flag_in_alert,
+    hbird_hop_flag_eg_alert,
+    hbird_hop_exp,
+    hbird_hop_exp_rel,
+    hbird_hop_exp_abs,
+    hbird_hop_cons_ingress,
+    hbird_hop_cons_egress,
+    hbird_hop_mac,
+    hbird_flyover_agg_mac,
+    hbird_flyover_res_id,
+    hbird_flyover_bw_raw,
+    hbird_flyover_bw_decoded,
+    hbird_flyover_res_start_offset,
+    hbird_flyover_res_duration,
 }
 
 local function hbird_path_seg_len(tvbuf, index)
@@ -188,6 +232,95 @@ local function hbird_path_num_inf(seg0_len, seg1_len, seg2_len, tree, tvbuf)
     end
     tree:add_tvb_expert_info(e_bad_len, tvbuf)
     return false
+end
+
+local function hbird_decode_bw(raw10)
+    local exponent = bit.rshift(raw10, 5)
+    local significand = bit.band(raw10, 0x1f)
+    if exponent == 0 then
+        return significand
+    end
+    return math.floor((32 + significand) * (2 ^ (exponent - 1)))
+end
+
+local function hbird_path_hop_common_dissect(tvbuf, pktinfo, root, index, ts, label, mac_field)
+    local tree = root:add(tvbuf, label, index)
+
+    tree:add(hbird_hop_flags, tvbuf(0, 1))
+    tree:add(hbird_hop_flag_flyover, tvbuf(0, 1))
+    tree:add(hbird_hop_flag_in_alert, tvbuf(0, 1))
+    tree:add(hbird_hop_flag_eg_alert, tvbuf(0, 1))
+    tree:add(hbird_hop_exp, tvbuf(1, 1))
+    local raw_exp_time = (tvbuf(1, 1):uint() + 1) * HOP_EXP_UNIT
+    tree:add(hbird_hop_exp_rel, tvbuf(1, 1), NSTime.new(raw_exp_time))
+    if ts then
+        tree:add(hbird_hop_exp_abs, tvbuf(1, 1), NSTime.new(raw_exp_time + ts:uint()))
+    end
+    tree:add(hbird_hop_cons_ingress, tvbuf(2, 2))
+    tree:add(hbird_hop_cons_egress, tvbuf(4, 2))
+    tree:add(mac_field, tvbuf(6, 6))
+
+    return tree
+end
+
+local function hbird_path_hop_dissect(tvbuf, pktinfo, root, index, ts)
+    hbird_path_hop_common_dissect(tvbuf, pktinfo, root, index, ts, "Hop Field", hbird_hop_mac)
+end
+
+local function hbird_path_flyover_dissect(tvbuf, pktinfo, root, index, ts)
+    local tree = hbird_path_hop_common_dissect(tvbuf, pktinfo, root, index, ts,
+        "Flyover Hop Field", hbird_flyover_agg_mac)
+    local res_bw = tvbuf(12, 4)
+    tree:add(hbird_flyover_res_id, res_bw)
+    tree:add(hbird_flyover_bw_raw, res_bw)
+    local raw_bw = bit.band(res_bw:uint(), 0x3ff)
+    tree:add(hbird_flyover_bw_decoded, res_bw, hbird_decode_bw(raw_bw))
+    tree:add(hbird_flyover_res_start_offset, tvbuf(16, 2))
+    tree:add(hbird_flyover_res_duration, tvbuf(18, 2))
+end
+
+local function hbird_path_segment_dissect(tvbuf, pktinfo, root, seg_index, offset, seg_lines, ts)
+    if seg_lines == 0 then
+        return true, offset
+    end
+
+    local seg_len_bytes = seg_lines * LINE_LEN
+    if tvbuf:len() < offset + seg_len_bytes then
+        root:add_proto_expert_info(e_too_short)
+        return false, offset
+    end
+
+    local seg_tree = root:add(tvbuf(offset, seg_len_bytes), string.format("Segment %d", seg_index))
+    local lines_left = seg_lines
+    local entry_index = 0
+    while lines_left > 0 do
+        if tvbuf:len() < offset + 1 then
+            seg_tree:add_proto_expert_info(e_too_short)
+            return false, offset
+        end
+        local flags = tvbuf(offset, 1):uint()
+        local is_flyover = bit.band(flags, 0x80) ~= 0
+        local entry_lines = is_flyover and 5 or 3
+        if lines_left < entry_lines then
+            seg_tree:add_tvb_expert_info(e_bad_len, tvbuf(offset, 1))
+            return false, offset
+        end
+        local entry_len = entry_lines * LINE_LEN
+        if tvbuf:len() < offset + entry_len then
+            seg_tree:add_proto_expert_info(e_too_short)
+            return false, offset
+        end
+        if is_flyover then
+            hbird_path_flyover_dissect(tvbuf(offset, entry_len), pktinfo, seg_tree, entry_index, ts)
+        else
+            hbird_path_hop_dissect(tvbuf(offset, entry_len), pktinfo, seg_tree, entry_index, ts)
+        end
+        offset = offset + entry_len
+        lines_left = lines_left - entry_lines
+        entry_index = entry_index + 1
+    end
+
+    return true, offset
 end
 
 function hbird_path_dissect(tvbuf, pktinfo, root)
@@ -218,13 +351,47 @@ function hbird_path_dissect(tvbuf, pktinfo, root)
     meta:add(hbird_counter, tvbuf(10, 2))
 
     local offset = 12
-    for i = 0, num_inf - 1 do
+    local info_ts = {}
+    local info_index = 0
+    if seg0_len > 0 then
         if tvbuf:len() < offset + 8 then
             tree:add_proto_expert_info(e_too_short)
             return false
         end
-        scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, i)
+        info_ts[1] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        info_index = info_index + 1
         offset = offset + 8
+    end
+    if seg1_len > 0 then
+        if tvbuf:len() < offset + 8 then
+            tree:add_proto_expert_info(e_too_short)
+            return false
+        end
+        info_ts[2] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        info_index = info_index + 1
+        offset = offset + 8
+    end
+    if seg2_len > 0 then
+        if tvbuf:len() < offset + 8 then
+            tree:add_proto_expert_info(e_too_short)
+            return false
+        end
+        info_ts[3] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        offset = offset + 8
+    end
+
+    local ok
+    ok, offset = hbird_path_segment_dissect(tvbuf, pktinfo, tree, 0, offset, seg0_len, info_ts[1])
+    if not ok then
+        return false
+    end
+    ok, offset = hbird_path_segment_dissect(tvbuf, pktinfo, tree, 1, offset, seg1_len, info_ts[2])
+    if not ok then
+        return false
+    end
+    ok, offset = hbird_path_segment_dissect(tvbuf, pktinfo, tree, 2, offset, seg2_len, info_ts[3])
+    if not ok then
+        return false
     end
     return true
 end
