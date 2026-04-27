@@ -6,6 +6,7 @@ local pathTypes = {
     [2] = "OneHop",
     [3] = "EPIC",
     [4] = "COLIBRI",
+    [5] = "Hummingbird",
 }
 
 -- This is a combination of address type and length
@@ -120,8 +121,6 @@ local e_bad_src_addr_expert = ProtoExpert.new("scion.bad_src_addr.expert",
         "Unknown address type", expert.group.PROTOCOL, expert.severity.ERROR)
 local e_nosup_proto = ProtoExpert.new("scion.nosup_proto.expert",
         "Unsupported protocol", expert.group.UNDECODED, expert.severity.ERROR)
-local e_nosup_hbird = ProtoExpert.new("hbird_path.nosup.expert",
-        "Hummingbird path not yet implemented", expert.group.UNDECODED, expert.severity.NOTE)
 
 scion_proto.experts = {
     e_nosup_ver,
@@ -131,18 +130,281 @@ scion_proto.experts = {
     e_nosup_proto,
 }
 
--- Hummingbird Path (temporary stub)
+-- Hummingbird Path
 hbird_path = Proto("hbird_path", "Hummingbird Path")
 hbird_path.experts = {
-    e_nosup_hbird,
+    e_too_short,
+    e_bad_len,
 }
 
-function hbird_path_dissect(tvbuf, pktinfo, root)
-    local tree = root:add(hbird_path, tvbuf())
-    tree:add_proto_expert_info(e_nosup_hbird)
+local hbird_curr_inf = ProtoField.uint32("hbird_path.curr_info", "Current Info Field",
+        base.DEC, nil, 0xc0000000)
+local hbird_curr_hf = ProtoField.uint32("hbird_path.curr_hop", "Current Hop Field",
+        base.DEC, nil, 0x3fc00000)
+local hbird_rsv = ProtoField.uint32("hbird_path.rsv", "Reserved", base.HEX, nil, 0x00200000)
+local hbird_seg0_len = ProtoField.uint32("hbird_path.seg0_len", "Segment 0 Length",
+        base.DEC, nil, 0x001fc000)
+local hbird_seg1_len = ProtoField.uint32("hbird_path.seg1_len", "Segment 1 Length",
+        base.DEC, nil, 0x00003f80)
+local hbird_seg2_len = ProtoField.uint32("hbird_path.seg2_len", "Segment 2 Length",
+        base.DEC, nil, 0x0000007f)
+local hbird_base_ts = ProtoField.absolute_time("hbird_path.base_ts", "Base Timestamp", base.UTC)
+local hbird_millis_ts = ProtoField.uint16("hbird_path.ms_ts", "Millis Timestamp", base.DEC)
+local hbird_counter = ProtoField.uint16("hbird_path.counter", "Counter", base.DEC)
+local hbird_hop_flags = ProtoField.uint8("hbird_path.hop.flags", "Flags", base.HEX)
+local hbird_hop_flag_flyover = ProtoField.uint8("hbird_path.hop.flag_flyover", "Flyover",
+        base.HEX, flagType, 0x80)
+local hbird_hop_flag_in_alert = ProtoField.uint8("hbird_path.hop.flag_in_alert",
+        "ConsIngress Router Alert", base.HEX, flagType, 0x2)
+local hbird_hop_flag_eg_alert = ProtoField.uint8("hbird_path.hop.flag_eg_alert",
+        "ConsEgress Router Alert", base.HEX, flagType, 0x1)
+local hbird_hop_exp = ProtoField.uint8("hbird_path.hop.expiry", "Expiry", base.DEC)
+local hbird_hop_exp_rel = ProtoField.relative_time("hbird_path.hop.expiry_rel",
+        "Expiry (Relative)", base.UTC)
+local hbird_hop_exp_abs = ProtoField.absolute_time("hbird_path.hop.expiry_abs",
+        "Expiry (Absolute)", base.UTC)
+local hbird_hop_cons_ingress = ProtoField.uint16("hbird_path.hop.cons_ingress",
+        "ConsIngress IFID", base.DEC)
+local hbird_hop_cons_egress = ProtoField.uint16("hbird_path.hop.cons_egress",
+        "ConsEgress IFID", base.DEC)
+local hbird_hop_mac = ProtoField.bytes("hbird_path.hop.mac", "HopField MAC")
+local hbird_flyover_agg_mac = ProtoField.bytes("hbird_path.flyover.agg_mac", "Aggregate MAC")
+local hbird_flyover_res_id = ProtoField.uint32("hbird_path.flyover.res_id", "ResID",
+        base.DEC, nil, 0xfffffc00)
+local hbird_flyover_bw_raw = ProtoField.uint32("hbird_path.flyover.bw_raw", "BW", base.DEC,
+        nil, 0x000003ff)
+local hbird_flyover_bw_decoded = ProtoField.string("hbird_path.flyover.bw_decoded",
+        "BW decoded")
+local hbird_flyover_res_start_offset = ProtoField.uint16("hbird_path.flyover.res_start_offset",
+        "ResStartOffset", base.DEC)
+local hbird_flyover_res_duration = ProtoField.uint16("hbird_path.flyover.res_duration",
+        "ResDuration", base.DEC)
+
+hbird_path.fields = {
+    hbird_curr_inf,
+    hbird_curr_hf,
+    hbird_rsv,
+    hbird_seg0_len,
+    hbird_seg1_len,
+    hbird_seg2_len,
+    hbird_base_ts,
+    hbird_millis_ts,
+    hbird_counter,
+    hbird_hop_flags,
+    hbird_hop_flag_flyover,
+    hbird_hop_flag_in_alert,
+    hbird_hop_flag_eg_alert,
+    hbird_hop_exp,
+    hbird_hop_exp_rel,
+    hbird_hop_exp_abs,
+    hbird_hop_cons_ingress,
+    hbird_hop_cons_egress,
+    hbird_hop_mac,
+    hbird_flyover_agg_mac,
+    hbird_flyover_res_id,
+    hbird_flyover_bw_raw,
+    hbird_flyover_bw_decoded,
+    hbird_flyover_res_start_offset,
+    hbird_flyover_res_duration,
+}
+
+local function hbird_path_seg_len(tvbuf, index)
+    if index == 0 then
+        return bit.band(bit.rshift(tvbuf:uint(), 14), 0x7f)
+    elseif index == 1 then
+        return bit.band(bit.rshift(tvbuf:uint(), 7), 0x7f)
+    end
+    return bit.band(tvbuf:uint(), 0x7f)
+end
+
+local function hbird_path_num_inf(seg0_len, seg1_len, seg2_len, tree, tvbuf)
+    if seg0_len == 0 and seg1_len == 0 and seg2_len == 0 then
+        return 0
+    end
+    if seg0_len > 0 and seg1_len == 0 and seg2_len == 0 then
+        return 1
+    end
+    if seg0_len > 0 and seg1_len > 0 and seg2_len == 0 then
+        return 2
+    end
+    if seg0_len > 0 and seg1_len > 0 and seg2_len > 0 then
+        return 3
+    end
+    tree:add_tvb_expert_info(e_bad_len, tvbuf)
     return false
 end
 
+local function hbird_decode_bw(raw10)
+    local exponent = bit.rshift(raw10, 5)
+    local significand = bit.band(raw10, 0x1f)
+    if exponent == 0 then
+        return significand
+    end
+    return math.floor((32 + significand) * (2 ^ (exponent - 1)))
+end
+
+local function hbird_path_hop_common_dissect(tvbuf, pktinfo, root, index, ts, label, mac_field)
+    local tree = root:add(tvbuf, label, index)
+
+    tree:add(hbird_hop_flags, tvbuf(0, 1))
+    tree:add(hbird_hop_flag_flyover, tvbuf(0, 1))
+    tree:add(hbird_hop_flag_in_alert, tvbuf(0, 1))
+    tree:add(hbird_hop_flag_eg_alert, tvbuf(0, 1))
+    tree:add(hbird_hop_exp, tvbuf(1, 1))
+    local raw_exp_time = (tvbuf(1, 1):uint() + 1) * HOP_EXP_UNIT
+    tree:add(hbird_hop_exp_rel, tvbuf(1, 1), NSTime.new(raw_exp_time))
+    if ts then
+        tree:add(hbird_hop_exp_abs, tvbuf(1, 1), NSTime.new(raw_exp_time + ts:uint()))
+    end
+    tree:add(hbird_hop_cons_ingress, tvbuf(2, 2))
+    tree:add(hbird_hop_cons_egress, tvbuf(4, 2))
+    tree:add(mac_field, tvbuf(6, 6))
+
+    return tree
+end
+
+local function hbird_path_hop_dissect(tvbuf, pktinfo, root, index, ts)
+    hbird_path_hop_common_dissect(tvbuf, pktinfo, root, index, ts, "Hop Field", hbird_hop_mac)
+end
+
+local function hbird_path_flyover_dissect(tvbuf, pktinfo, root, index, ts)
+    local tree = hbird_path_hop_common_dissect(tvbuf, pktinfo, root, index, ts,
+        "Flyover Hop Field", hbird_flyover_agg_mac)
+    local res_bw = tvbuf(12, 4)
+    tree:add(hbird_flyover_res_id, res_bw)
+    tree:add(hbird_flyover_bw_raw, res_bw)
+    local raw_bw = bit.band(res_bw:uint(), 0x3ff)
+    tree:add(hbird_flyover_bw_decoded, res_bw, tostring(hbird_decode_bw(raw_bw)))
+    tree:add(hbird_flyover_res_start_offset, tvbuf(16, 2))
+    tree:add(hbird_flyover_res_duration, tvbuf(18, 2))
+end
+
+local function hbird_path_segment_dissect(tvbuf, pktinfo, root, seg_index, offset, seg_lines, ts)
+    if seg_lines == 0 then
+        return true, offset
+    end
+
+    local seg_len_bytes = seg_lines * LINE_LEN
+    if tvbuf:len() < offset + seg_len_bytes then
+        root:add_proto_expert_info(e_too_short)
+        return false, offset
+    end
+
+    local seg_tree = root:add(tvbuf(offset, seg_len_bytes), string.format("Segment %d", seg_index))
+    local lines_left = seg_lines
+    local entry_index = 0
+    while lines_left > 0 do
+        if tvbuf:len() < offset + 1 then
+            seg_tree:add_proto_expert_info(e_too_short)
+            return false, offset
+        end
+        local flags = tvbuf(offset, 1):uint()
+        local is_flyover = bit.band(flags, 0x80) ~= 0
+        local entry_lines = is_flyover and 5 or 3
+        if lines_left < entry_lines then
+            seg_tree:add_tvb_expert_info(e_bad_len, tvbuf(offset, 1))
+            return false, offset
+        end
+        local entry_len = entry_lines * LINE_LEN
+        if tvbuf:len() < offset + entry_len then
+            seg_tree:add_proto_expert_info(e_too_short)
+            return false, offset
+        end
+        if is_flyover then
+            hbird_path_flyover_dissect(tvbuf(offset, entry_len), pktinfo, seg_tree, entry_index, ts)
+        else
+            hbird_path_hop_dissect(tvbuf(offset, entry_len), pktinfo, seg_tree, entry_index, ts)
+        end
+        offset = offset + entry_len
+        lines_left = lines_left - entry_lines
+        entry_index = entry_index + 1
+    end
+
+    return true, offset
+end
+
+function hbird_path_dissect(tvbuf, pktinfo, root)
+    local tree = root:add(hbird_path, tvbuf())
+    if tvbuf:len() < 12 then
+        tree:add_proto_expert_info(e_too_short)
+        return false
+    end
+    local meta = tree:add(tvbuf(0, 12), "Path Meta")
+    meta:add(hbird_curr_inf, tvbuf(0, 4))
+    meta:add(hbird_curr_hf, tvbuf(0, 4))
+    meta:add(hbird_rsv, tvbuf(0, 4))
+    meta:add(hbird_seg0_len, tvbuf(0, 4))
+    meta:add(hbird_seg1_len, tvbuf(0, 4))
+    meta:add(hbird_seg2_len, tvbuf(0, 4))
+
+    local seg0_len = hbird_path_seg_len(tvbuf(0, 4), 0)
+    local seg1_len = hbird_path_seg_len(tvbuf(0, 4), 1)
+    local seg2_len = hbird_path_seg_len(tvbuf(0, 4), 2)
+    local num_inf = hbird_path_num_inf(seg0_len, seg1_len, seg2_len, meta, tvbuf(0, 4))
+    if not num_inf then
+        return false
+    end
+    local total_seg_lines = seg0_len + seg1_len + seg2_len
+    if total_seg_lines > 64 then
+        meta:add_tvb_expert_info(e_bad_len, tvbuf(0, 4))
+        return false
+    end
+    local expected_min = 12 + (num_inf * 8) + (total_seg_lines * LINE_LEN)
+    if tvbuf:len() < expected_min then
+        tree:add_proto_expert_info(e_too_short)
+        return false
+    end
+
+    local base_ts = tvbuf(4, 4):uint()
+    meta:add(hbird_base_ts, tvbuf(4, 4), NSTime.new(base_ts))
+    meta:add(hbird_millis_ts, tvbuf(8, 2))
+    meta:add(hbird_counter, tvbuf(10, 2))
+
+    local offset = 12
+    local info_ts = {}
+    local info_index = 0
+    if seg0_len > 0 then
+        if tvbuf:len() < offset + 8 then
+            tree:add_proto_expert_info(e_too_short)
+            return false
+        end
+        info_ts[1] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        info_index = info_index + 1
+        offset = offset + 8
+    end
+    if seg1_len > 0 then
+        if tvbuf:len() < offset + 8 then
+            tree:add_proto_expert_info(e_too_short)
+            return false
+        end
+        info_ts[2] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        info_index = info_index + 1
+        offset = offset + 8
+    end
+    if seg2_len > 0 then
+        if tvbuf:len() < offset + 8 then
+            tree:add_proto_expert_info(e_too_short)
+            return false
+        end
+        info_ts[3] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        offset = offset + 8
+    end
+
+    local ok
+    ok, offset = hbird_path_segment_dissect(tvbuf, pktinfo, tree, 0, offset, seg0_len, info_ts[1])
+    if not ok then
+        return false
+    end
+    ok, offset = hbird_path_segment_dissect(tvbuf, pktinfo, tree, 1, offset, seg1_len, info_ts[2])
+    if not ok then
+        return false
+    end
+    ok, offset = hbird_path_segment_dissect(tvbuf, pktinfo, tree, 2, offset, seg2_len, info_ts[3])
+    if not ok then
+        return false
+    end
+    return true
+end
 -- This function heuristically identifies SCION packets. If the packet looks like it may be
 -- a SCION packet, it returns true, which causes the associated scion disector to be invoked.
 -- This doesn't have much data available to weed out non-SCION packets. False positives end-up being
@@ -152,7 +414,7 @@ end
 local function scion_proto_filter(tvbuf, pktinfo, root)
     local version_valid = (bit.rshift(tvbuf(0,1):uint(), 4) == 0)
     local next_hdr_valid = (hdrTypes[tvbuf(4, 1):uint()] ~= nil)
-    local path_type_valid = (tvbuf(8, 1):uint() < 5)
+    local path_type_valid = (tvbuf(8, 1):uint() < 6)
     local addr_type_dst_valid = (addrTypes[bit.rshift(tvbuf(9, 1):uint(), 4)] ~= nil)
     local addr_type_src_valid = (addrTypes[bit.band(tvbuf(9, 1):uint(), 0xf)] ~= nil)
     local rsv_valid = (tvbuf(10, 2):uint() == 0)
@@ -274,6 +536,17 @@ function scion_proto.dissector(tvbuf, pktinfo, root)
     end
     if scion.path_type == "OneHop" then
         scion_ohp_dissect(tvbuf(path_offset), pktinfo, tree)
+    end
+    if scion.path_type == "Hummingbird" then
+        local path_len = scion.len_bytes - path_offset
+        if path_len < 0 then
+            tree:add_tvb_expert_info(e_bad_len, tvbuf(5, 3))
+            return
+        end
+        ok = hbird_path_dissect(tvbuf(path_offset, path_len), pktinfo, tree)
+        if not ok then
+            return
+        end
     end
 
     local next_proto = hdrTypes[scion.next_hdr:uint()]
@@ -1222,4 +1495,3 @@ scion_proto:register_heuristic("udp", scion_proto_filter)
 -- for i = 50000, 50050, 1 do
 --     table_udp:add(i, scion_proto)
 -- end
-
