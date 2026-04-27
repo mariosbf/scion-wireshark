@@ -139,9 +139,9 @@ hbird_path.experts = {
     e_hbird_bad_seg_order,
 }
 
-local hbird_curr_inf = ProtoField.uint32("hbird_path.curr_inf", "Current Info Field",
+local hbird_curr_inf = ProtoField.uint32("hbird_path.curr_info", "Current Info Field",
         base.DEC, nil, 0xc0000000)
-local hbird_curr_hf = ProtoField.uint32("hbird_path.curr_hf", "Current Hop Field",
+local hbird_curr_hf = ProtoField.uint32("hbird_path.curr_hop", "Current Hop Field",
         base.DEC, nil, 0x3fc00000)
 local hbird_rsv = ProtoField.uint32("hbird_path.rsv", "Reserved", base.DEC, nil, 0x00200000)
 local hbird_seg0_len = ProtoField.uint32("hbird_path.seg0_len", "Segment 0 Length",
@@ -151,7 +151,7 @@ local hbird_seg1_len = ProtoField.uint32("hbird_path.seg1_len", "Segment 1 Lengt
 local hbird_seg2_len = ProtoField.uint32("hbird_path.seg2_len", "Segment 2 Length",
         base.DEC, nil, 0x0000007f)
 local hbird_base_ts = ProtoField.absolute_time("hbird_path.base_ts", "Base Timestamp", base.UTC)
-local hbird_millis_ts = ProtoField.uint16("hbird_path.millis_ts", "Millis Timestamp", base.DEC)
+local hbird_millis_ts = ProtoField.uint16("hbird_path.ms_ts", "Millis Timestamp", base.DEC)
 local hbird_counter = ProtoField.uint16("hbird_path.counter", "Counter", base.DEC)
 
 hbird_path.fields = {
