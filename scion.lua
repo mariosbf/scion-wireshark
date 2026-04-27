@@ -121,8 +121,8 @@ local e_bad_src_addr_expert = ProtoExpert.new("scion.bad_src_addr.expert",
         "Unknown address type", expert.group.PROTOCOL, expert.severity.ERROR)
 local e_nosup_proto = ProtoExpert.new("scion.nosup_proto.expert",
         "Unsupported protocol", expert.group.UNDECODED, expert.severity.ERROR)
-local e_nosup_hbird = ProtoExpert.new("hbird_path.nosup.expert",
-        "Hummingbird path not yet implemented", expert.group.UNDECODED, expert.severity.NOTE)
+local e_hbird_bad_seg_order = ProtoExpert.new("hbird_path.bad_seg_order.expert",
+        "Malformed Hummingbird segment ordering", expert.group.MALFORMED, expert.severity.ERROR)
 
 scion_proto.experts = {
     e_nosup_ver,
@@ -132,16 +132,102 @@ scion_proto.experts = {
     e_nosup_proto,
 }
 
--- Hummingbird Path (temporary stub)
+-- Hummingbird Path
 hbird_path = Proto("hbird_path", "Hummingbird Path")
 hbird_path.experts = {
-    e_nosup_hbird,
+    e_too_short,
+    e_hbird_bad_seg_order,
 }
+
+local hbird_curr_inf = ProtoField.uint32("hbird_path.curr_inf", "Current Info Field",
+        base.DEC, nil, 0xc0000000)
+local hbird_curr_hf = ProtoField.uint32("hbird_path.curr_hf", "Current Hop Field",
+        base.DEC, nil, 0x3fc00000)
+local hbird_rsv = ProtoField.uint32("hbird_path.rsv", "Reserved", base.DEC, nil, 0x00200000)
+local hbird_seg0_len = ProtoField.uint32("hbird_path.seg0_len", "Segment 0 Length",
+        base.DEC, nil, 0x001fc000)
+local hbird_seg1_len = ProtoField.uint32("hbird_path.seg1_len", "Segment 1 Length",
+        base.DEC, nil, 0x00003f80)
+local hbird_seg2_len = ProtoField.uint32("hbird_path.seg2_len", "Segment 2 Length",
+        base.DEC, nil, 0x0000007f)
+local hbird_base_ts = ProtoField.absolute_time("hbird_path.base_ts", "Base Timestamp", base.UTC)
+local hbird_millis_ts = ProtoField.uint16("hbird_path.millis_ts", "Millis Timestamp", base.DEC)
+local hbird_counter = ProtoField.uint16("hbird_path.counter", "Counter", base.DEC)
+
+hbird_path.fields = {
+    hbird_curr_inf,
+    hbird_curr_hf,
+    hbird_rsv,
+    hbird_seg0_len,
+    hbird_seg1_len,
+    hbird_seg2_len,
+    hbird_base_ts,
+    hbird_millis_ts,
+    hbird_counter,
+}
+
+local function hbird_path_seg_len(tvbuf, index)
+    if index == 0 then
+        return bit.band(bit.rshift(tvbuf:uint(), 14), 0x7f)
+    elseif index == 1 then
+        return bit.band(bit.rshift(tvbuf:uint(), 7), 0x7f)
+    end
+    return bit.band(tvbuf:uint(), 0x7f)
+end
+
+local function hbird_path_num_inf(seg0_len, seg1_len, seg2_len, tree, tvbuf)
+    if seg0_len == 0 and seg1_len == 0 and seg2_len == 0 then
+        return 0
+    end
+    if seg0_len > 0 and seg1_len == 0 and seg2_len == 0 then
+        return 1
+    end
+    if seg0_len > 0 and seg1_len > 0 and seg2_len == 0 then
+        return 2
+    end
+    if seg0_len > 0 and seg1_len > 0 and seg2_len > 0 then
+        return 3
+    end
+    tree:add_tvb_expert_info(e_hbird_bad_seg_order, tvbuf)
+    return false
+end
 
 function hbird_path_dissect(tvbuf, pktinfo, root)
     local tree = root:add(hbird_path, tvbuf())
-    tree:add_proto_expert_info(e_nosup_hbird)
-    -- Temporary behavior until full Hummingbird path parsing is implemented.
+    if tvbuf:len() < 12 then
+        tree:add_proto_expert_info(e_too_short)
+        return false
+    end
+    local meta = tree:add(tvbuf(0, 12), "Path Meta")
+    meta:add(hbird_curr_inf, tvbuf(0, 4))
+    meta:add(hbird_curr_hf, tvbuf(0, 4))
+    meta:add(hbird_rsv, tvbuf(0, 4))
+    meta:add(hbird_seg0_len, tvbuf(0, 4))
+    meta:add(hbird_seg1_len, tvbuf(0, 4))
+    meta:add(hbird_seg2_len, tvbuf(0, 4))
+
+    local seg0_len = hbird_path_seg_len(tvbuf(0, 4), 0)
+    local seg1_len = hbird_path_seg_len(tvbuf(0, 4), 1)
+    local seg2_len = hbird_path_seg_len(tvbuf(0, 4), 2)
+    local num_inf = hbird_path_num_inf(seg0_len, seg1_len, seg2_len, meta, tvbuf(0, 4))
+    if not num_inf then
+        return false
+    end
+
+    local base_ts = tvbuf(4, 4):uint()
+    meta:add(hbird_base_ts, tvbuf(4, 4), NSTime.new(base_ts))
+    meta:add(hbird_millis_ts, tvbuf(8, 2))
+    meta:add(hbird_counter, tvbuf(10, 2))
+
+    local offset = 12
+    for i = 0, num_inf - 1 do
+        if tvbuf:len() < offset + 8 then
+            tree:add_proto_expert_info(e_too_short)
+            return false
+        end
+        scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, i)
+        offset = offset + 8
+    end
     return true
 end
 
