@@ -141,7 +141,8 @@ hbird_path.experts = {
 function hbird_path_dissect(tvbuf, pktinfo, root)
     local tree = root:add(hbird_path, tvbuf())
     tree:add_proto_expert_info(e_nosup_hbird)
-    return false
+    -- Temporary behavior until full Hummingbird path parsing is implemented.
+    return true
 end
 
 -- This function heuristically identifies SCION packets. If the packet looks like it may be
