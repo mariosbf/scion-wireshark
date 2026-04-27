@@ -121,6 +121,8 @@ local e_bad_src_addr_expert = ProtoExpert.new("scion.bad_src_addr.expert",
         "Unknown address type", expert.group.PROTOCOL, expert.severity.ERROR)
 local e_nosup_proto = ProtoExpert.new("scion.nosup_proto.expert",
         "Unsupported protocol", expert.group.UNDECODED, expert.severity.ERROR)
+local e_nosup_hbird = ProtoExpert.new("hbird_path.nosup.expert",
+        "Hummingbird path not yet implemented", expert.group.UNDECODED, expert.severity.NOTE)
 
 scion_proto.experts = {
     e_nosup_ver,
@@ -129,6 +131,18 @@ scion_proto.experts = {
     e_bad_src_addr_expert,
     e_nosup_proto,
 }
+
+-- Hummingbird Path (temporary stub)
+hbird_path = Proto("hbird_path", "Hummingbird Path")
+hbird_path.experts = {
+    e_nosup_hbird,
+}
+
+function hbird_path_dissect(tvbuf, pktinfo, root)
+    local tree = root:add(hbird_path, tvbuf())
+    tree:add_proto_expert_info(e_nosup_hbird)
+    return false
+end
 
 -- This function heuristically identifies SCION packets. If the packet looks like it may be
 -- a SCION packet, it returns true, which causes the associated scion disector to be invoked.
@@ -1215,4 +1229,3 @@ scion_proto:register_heuristic("udp", scion_proto_filter)
 -- for i = 50000, 50050, 1 do
 --     table_udp:add(i, scion_proto)
 -- end
-
