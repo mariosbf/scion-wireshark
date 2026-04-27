@@ -121,8 +121,6 @@ local e_bad_src_addr_expert = ProtoExpert.new("scion.bad_src_addr.expert",
         "Unknown address type", expert.group.PROTOCOL, expert.severity.ERROR)
 local e_nosup_proto = ProtoExpert.new("scion.nosup_proto.expert",
         "Unsupported protocol", expert.group.UNDECODED, expert.severity.ERROR)
-local e_hbird_bad_seg_order = ProtoExpert.new("hbird_path.bad_seg_order.expert",
-        "Malformed Hummingbird segment ordering", expert.group.MALFORMED, expert.severity.ERROR)
 
 scion_proto.experts = {
     e_nosup_ver,
@@ -136,14 +134,14 @@ scion_proto.experts = {
 hbird_path = Proto("hbird_path", "Hummingbird Path")
 hbird_path.experts = {
     e_too_short,
-    e_hbird_bad_seg_order,
+    e_bad_len,
 }
 
 local hbird_curr_inf = ProtoField.uint32("hbird_path.curr_info", "Current Info Field",
         base.DEC, nil, 0xc0000000)
 local hbird_curr_hf = ProtoField.uint32("hbird_path.curr_hop", "Current Hop Field",
         base.DEC, nil, 0x3fc00000)
-local hbird_rsv = ProtoField.uint32("hbird_path.rsv", "Reserved", base.DEC, nil, 0x00200000)
+local hbird_rsv = ProtoField.uint32("hbird_path.rsv", "Reserved", base.HEX, nil, 0x00200000)
 local hbird_seg0_len = ProtoField.uint32("hbird_path.seg0_len", "Segment 0 Length",
         base.DEC, nil, 0x001fc000)
 local hbird_seg1_len = ProtoField.uint32("hbird_path.seg1_len", "Segment 1 Length",
@@ -188,7 +186,7 @@ local function hbird_path_num_inf(seg0_len, seg1_len, seg2_len, tree, tvbuf)
     if seg0_len > 0 and seg1_len > 0 and seg2_len > 0 then
         return 3
     end
-    tree:add_tvb_expert_info(e_hbird_bad_seg_order, tvbuf)
+    tree:add_tvb_expert_info(e_bad_len, tvbuf)
     return false
 end
 
