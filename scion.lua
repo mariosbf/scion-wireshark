@@ -344,6 +344,16 @@ function hbird_path_dissect(tvbuf, pktinfo, root)
     if not num_inf then
         return false
     end
+    local total_seg_lines = seg0_len + seg1_len + seg2_len
+    if total_seg_lines > 64 then
+        meta:add_tvb_expert_info(e_bad_len, tvbuf(0, 4))
+        return false
+    end
+    local expected_min = 12 + (num_inf * 8) + (total_seg_lines * LINE_LEN)
+    if tvbuf:len() < expected_min then
+        tree:add_proto_expert_info(e_too_short)
+        return false
+    end
 
     local base_ts = tvbuf(4, 4):uint()
     meta:add(hbird_base_ts, tvbuf(4, 4), NSTime.new(base_ts))
