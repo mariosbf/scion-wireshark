@@ -173,8 +173,8 @@ local hbird_flyover_res_id = ProtoField.uint32("hbird_path.flyover.res_id", "Res
         base.DEC, nil, 0xfffffc00)
 local hbird_flyover_bw_raw = ProtoField.uint32("hbird_path.flyover.bw_raw", "BW", base.DEC,
         nil, 0x000003ff)
-local hbird_flyover_bw_decoded = ProtoField.uint32("hbird_path.flyover.bw_decoded",
-        "BW decoded", base.DEC)
+local hbird_flyover_bw_decoded = ProtoField.string("hbird_path.flyover.bw_decoded",
+        "BW decoded")
 local hbird_flyover_res_start_offset = ProtoField.uint16("hbird_path.flyover.res_start_offset",
         "ResStartOffset", base.DEC)
 local hbird_flyover_res_duration = ProtoField.uint16("hbird_path.flyover.res_duration",
@@ -274,7 +274,7 @@ local function hbird_path_flyover_dissect(tvbuf, pktinfo, root, index, ts)
     tree:add(hbird_flyover_res_id, res_bw)
     tree:add(hbird_flyover_bw_raw, res_bw)
     local raw_bw = bit.band(res_bw:uint(), 0x3ff)
-    tree:add(hbird_flyover_bw_decoded, res_bw, hbird_decode_bw(raw_bw))
+    tree:add(hbird_flyover_bw_decoded, res_bw, tostring(hbird_decode_bw(raw_bw)))
     tree:add(hbird_flyover_res_start_offset, tvbuf(16, 2))
     tree:add(hbird_flyover_res_duration, tvbuf(18, 2))
 end
@@ -529,7 +529,12 @@ function scion_proto.dissector(tvbuf, pktinfo, root)
         scion_ohp_dissect(tvbuf(path_offset), pktinfo, tree)
     end
     if scion.path_type == "Hummingbird" then
-        ok = hbird_path_dissect(tvbuf(path_offset), pktinfo, tree)
+        local path_len = scion.len_bytes - path_offset
+        if path_len < 0 then
+            tree:add_tvb_expert_info(e_bad_len, tvbuf(5, 3))
+            return
+        end
+        ok = hbird_path_dissect(tvbuf(path_offset, path_len), pktinfo, tree)
         if not ok then
             return
         end
