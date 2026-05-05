@@ -132,9 +132,13 @@ scion_proto.experts = {
 
 -- Hummingbird Path
 hbird_path = Proto("hbird_path", "Hummingbird Path")
+local hbird_e_too_short = ProtoExpert.new("hbird_path.too_short.expert",
+        "Packet too short", expert.group.MALFORMED, expert.severity.ERROR)
+local hbird_e_bad_len = ProtoExpert.new("hbird_path.bad_len.expert",
+        "Bad packet length", expert.group.MALFORMED, expert.severity.ERROR)
 hbird_path.experts = {
-    e_too_short,
-    e_bad_len,
+    hbird_e_too_short,
+    hbird_e_bad_len,
 }
 
 local hbird_curr_inf = ProtoField.uint32("hbird_path.curr_info", "Current Info Field",
@@ -179,6 +183,14 @@ local hbird_flyover_res_start_offset = ProtoField.uint16("hbird_path.flyover.res
         "ResStartOffset", base.DEC)
 local hbird_flyover_res_duration = ProtoField.uint16("hbird_path.flyover.res_duration",
         "ResDuration", base.DEC)
+local hbird_info_flags = ProtoField.uint8("hbird_path.info.flags", "Flags", base.HEX)
+local hbird_info_flag_consdir = ProtoField.uint8("hbird_path.info.flag_consdir", "ConsDir",
+        base.HEX, flagType, 0x1)
+local hbird_info_flag_peer = ProtoField.uint8("hbird_path.info.flag_peer", "Peer",
+        base.HEX, flagType, 0x2)
+local hbird_info_rsv = ProtoField.uint8("hbird_path.info.rsv", "Reserved", base.HEX)
+local hbird_info_seg_id = ProtoField.uint16("hbird_path.info.seg_id", "Segment ID", base.HEX)
+local hbird_info_ts = ProtoField.absolute_time("hbird_path.info.ts", "Timestamp", base.UTC)
 
 hbird_path.fields = {
     hbird_curr_inf,
@@ -206,6 +218,12 @@ hbird_path.fields = {
     hbird_flyover_bw_decoded,
     hbird_flyover_res_start_offset,
     hbird_flyover_res_duration,
+    hbird_info_flags,
+    hbird_info_flag_consdir,
+    hbird_info_flag_peer,
+    hbird_info_rsv,
+    hbird_info_seg_id,
+    hbird_info_ts,
 }
 
 local function hbird_path_seg_len(tvbuf, index)
@@ -252,15 +270,28 @@ local function hbird_path_hop_common_dissect(tvbuf, pktinfo, root, index, ts, la
     tree:add(hbird_hop_flag_eg_alert, tvbuf(0, 1))
     tree:add(hbird_hop_exp, tvbuf(1, 1))
     local raw_exp_time = (tvbuf(1, 1):uint() + 1) * HOP_EXP_UNIT
-    tree:add(hbird_hop_exp_rel, tvbuf(1, 1), NSTime.new(raw_exp_time))
+    local exp_s = math.floor(raw_exp_time)
+    local exp_ns = math.floor((raw_exp_time - exp_s) * 1e9)
+    tree:add(hbird_hop_exp_rel, tvbuf(1, 1), NSTime.new(exp_s, exp_ns))
     if ts then
-        tree:add(hbird_hop_exp_abs, tvbuf(1, 1), NSTime.new(raw_exp_time + ts:uint()))
+        tree:add(hbird_hop_exp_abs, tvbuf(1, 1), NSTime.new(exp_s + ts:uint(), exp_ns))
     end
     tree:add(hbird_hop_cons_ingress, tvbuf(2, 2))
     tree:add(hbird_hop_cons_egress, tvbuf(4, 2))
     tree:add(mac_field, tvbuf(6, 6))
 
     return tree
+end
+
+local function hbird_path_info_dissect(tvbuf, pktinfo, root, index)
+    local tree = root:add(tvbuf, "Info Field", index)
+    tree:add(hbird_info_flags, tvbuf(0, 1))
+    tree:add(hbird_info_flag_consdir, tvbuf(0, 1))
+    tree:add(hbird_info_flag_peer, tvbuf(0, 1))
+    tree:add(hbird_info_rsv, tvbuf(1, 1))
+    tree:add(hbird_info_seg_id, tvbuf(2, 2))
+    tree:add(hbird_info_ts, tvbuf(4, 4))
+    return tvbuf(4, 4)
 end
 
 local function hbird_path_hop_dissect(tvbuf, pktinfo, root, index, ts)
@@ -286,7 +317,7 @@ local function hbird_path_segment_dissect(tvbuf, pktinfo, root, seg_index, offse
 
     local seg_len_bytes = seg_lines * LINE_LEN
     if tvbuf:len() < offset + seg_len_bytes then
-        root:add_proto_expert_info(e_too_short)
+        root:add_proto_expert_info(hbird_e_too_short)
         return false, offset
     end
 
@@ -295,19 +326,19 @@ local function hbird_path_segment_dissect(tvbuf, pktinfo, root, seg_index, offse
     local entry_index = 0
     while lines_left > 0 do
         if tvbuf:len() < offset + 1 then
-            seg_tree:add_proto_expert_info(e_too_short)
+            seg_tree:add_proto_expert_info(hbird_e_too_short)
             return false, offset
         end
         local flags = tvbuf(offset, 1):uint()
         local is_flyover = bit.band(flags, 0x80) ~= 0
         local entry_lines = is_flyover and 5 or 3
         if lines_left < entry_lines then
-            seg_tree:add_tvb_expert_info(e_bad_len, tvbuf(offset, 1))
+            seg_tree:add_tvb_expert_info(hbird_e_bad_len, tvbuf(offset, 1))
             return false, offset
         end
         local entry_len = entry_lines * LINE_LEN
         if tvbuf:len() < offset + entry_len then
-            seg_tree:add_proto_expert_info(e_too_short)
+            seg_tree:add_proto_expert_info(hbird_e_too_short)
             return false, offset
         end
         if is_flyover then
@@ -326,7 +357,7 @@ end
 function hbird_path_dissect(tvbuf, pktinfo, root)
     local tree = root:add(hbird_path, tvbuf())
     if tvbuf:len() < 12 then
-        tree:add_proto_expert_info(e_too_short)
+        tree:add_proto_expert_info(hbird_e_too_short)
         return false
     end
     local meta = tree:add(tvbuf(0, 12), "Path Meta")
@@ -346,12 +377,12 @@ function hbird_path_dissect(tvbuf, pktinfo, root)
     end
     local total_seg_lines = seg0_len + seg1_len + seg2_len
     if total_seg_lines > 64 then
-        meta:add_tvb_expert_info(e_bad_len, tvbuf(0, 4))
+        meta:add_tvb_expert_info(hbird_e_bad_len, tvbuf(0, 4))
         return false
     end
     local expected_min = 12 + (num_inf * 8) + (total_seg_lines * LINE_LEN)
     if tvbuf:len() < expected_min then
-        tree:add_proto_expert_info(e_too_short)
+        tree:add_proto_expert_info(hbird_e_too_short)
         return false
     end
 
@@ -365,28 +396,28 @@ function hbird_path_dissect(tvbuf, pktinfo, root)
     local info_index = 0
     if seg0_len > 0 then
         if tvbuf:len() < offset + 8 then
-            tree:add_proto_expert_info(e_too_short)
+            tree:add_proto_expert_info(hbird_e_too_short)
             return false
         end
-        info_ts[1] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        info_ts[1] = hbird_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
         info_index = info_index + 1
         offset = offset + 8
     end
     if seg1_len > 0 then
         if tvbuf:len() < offset + 8 then
-            tree:add_proto_expert_info(e_too_short)
+            tree:add_proto_expert_info(hbird_e_too_short)
             return false
         end
-        info_ts[2] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        info_ts[2] = hbird_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
         info_index = info_index + 1
         offset = offset + 8
     end
     if seg2_len > 0 then
         if tvbuf:len() < offset + 8 then
-            tree:add_proto_expert_info(e_too_short)
+            tree:add_proto_expert_info(hbird_e_too_short)
             return false
         end
-        info_ts[3] = scion_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
+        info_ts[3] = hbird_path_info_dissect(tvbuf(offset, 8), pktinfo, tree, info_index)
         offset = offset + 8
     end
 
@@ -761,8 +792,10 @@ function scion_path_hop_dissect(tvbuf, pktinfo, root, index, ts)
     tree:add(spath_hop_flag_eg_alert, tvbuf(0, 1))
     tree:add(spath_hop_exp, tvbuf(1, 1))
     local raw_exp_time = (tvbuf(1, 1):uint() + 1) * HOP_EXP_UNIT
-    tree:add(spath_hop_exp_rel, tvbuf(1, 1), NSTime.new(raw_exp_time))
-    tree:add(spath_hop_exp_abs, tvbuf(1, 1), NSTime.new((raw_exp_time) + ts:uint()))
+    local exp_s = math.floor(raw_exp_time)
+    local exp_ns = math.floor((raw_exp_time - exp_s) * 1e9)
+    tree:add(spath_hop_exp_rel, tvbuf(1, 1), NSTime.new(exp_s, exp_ns))
+    tree:add(spath_hop_exp_abs, tvbuf(1, 1), NSTime.new(exp_s + ts:uint(), exp_ns))
     tree:add(spath_hop_cons_ingress, tvbuf(2, 2))
     tree:add(spath_hop_cons_egress, tvbuf(4, 2))
     tree:add(spath_hop_mac, tvbuf(6, 6))
@@ -828,11 +861,7 @@ local scion_extn_tlv_option_type = ProtoField.uint8("scion_extn_tlv_option.type"
 local scion_extn_tlv_option_len = ProtoField.uint8("scion_extn_tlv_option.len", "Length", base.DEC)
 local scion_extn_tlv_option_value = ProtoField.bytes("scion_extn_tlv_option.value", "Value")
 
-scion_extn_tlv_option.fields = {
-  scion_extn_tlv_option_type,
-  scion_extn_tlv_option_len,
-  scion_extn_tlv_option_value,
-}
+-- fields completed below after SPAO fields are defined
 
 function scion_extn_tlv_options_dissect(tvbuf, pktinfo, root)
     local offset = 0
@@ -955,7 +984,23 @@ spao.fields = {
     scion_packet_authenticator_option_drkey_epoch,
     scion_packet_authenticator_option_drkey_protocol
 }
-scion_extn_tlv_option.fields = spao.fields -- This seems to extending the protocol's field table
+scion_extn_tlv_option.fields = {
+    scion_extn_tlv_option_type,
+    scion_extn_tlv_option_len,
+    scion_extn_tlv_option_value,
+    scion_packet_authenticator_option_spi,
+    scion_packet_authenticator_option_algorithm,
+    scion_packet_authenticator_option_timestamp,
+    scion_packet_authenticator_option_rsv,
+    scion_packet_authenticator_option_sequence_number,
+    scion_packet_authenticator_option_authenticator,
+    scion_packet_authenticator_option_drkey_zero,
+    scion_packet_authenticator_option_drkey_rsv,
+    scion_packet_authenticator_option_drkey_type,
+    scion_packet_authenticator_option_drkey_direction,
+    scion_packet_authenticator_option_drkey_epoch,
+    scion_packet_authenticator_option_drkey_protocol,
+}
 
 
 -- SPAO preferences
@@ -1495,3 +1540,4 @@ scion_proto:register_heuristic("udp", scion_proto_filter)
 -- for i = 50000, 50050, 1 do
 --     table_udp:add(i, scion_proto)
 -- end
+
