@@ -153,8 +153,10 @@ local hbird_seg1_len = ProtoField.uint32("hbird_path.seg1_len", "Segment 1 Lengt
 local hbird_seg2_len = ProtoField.uint32("hbird_path.seg2_len", "Segment 2 Length",
         base.DEC, nil, 0x0000007f)
 local hbird_base_ts = ProtoField.absolute_time("hbird_path.base_ts", "Base Timestamp", base.UTC)
-local hbird_millis_ts = ProtoField.uint16("hbird_path.ms_ts", "Millis Timestamp", base.DEC)
-local hbird_counter = ProtoField.uint16("hbird_path.counter", "Counter", base.DEC)
+local hbird_millis_ts = ProtoField.uint32("hbird_path.ms_ts", "Millis Timestamp",
+        base.DEC, nil, 0xffc00000)
+local hbird_counter = ProtoField.uint32("hbird_path.counter", "Counter",
+        base.DEC, nil, 0x003fffff)
 local hbird_hop_flags = ProtoField.uint8("hbird_path.hop.flags", "Flags", base.HEX)
 local hbird_hop_flag_flyover = ProtoField.uint8("hbird_path.hop.flag_flyover", "Flyover",
         base.HEX, flagType, 0x80)
@@ -388,8 +390,8 @@ function hbird_path_dissect(tvbuf, pktinfo, root)
 
     local base_ts = tvbuf(4, 4):uint()
     meta:add(hbird_base_ts, tvbuf(4, 4), NSTime.new(base_ts))
-    meta:add(hbird_millis_ts, tvbuf(8, 2))
-    meta:add(hbird_counter, tvbuf(10, 2))
+    meta:add(hbird_millis_ts, tvbuf(8, 4))
+    meta:add(hbird_counter, tvbuf(8, 4))
 
     local offset = 12
     local info_ts = {}
